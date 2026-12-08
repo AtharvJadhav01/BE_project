@@ -15,6 +15,7 @@ from queue import Empty, PriorityQueue
 from core.events import Event, EventType, ModalityType, create_system_event
 from core.logging import get_logger
 from core.timestamps import TimestampGenerator
+from core.serialization import safe_orjson_dumps
 
 
 @dataclass
@@ -249,8 +250,7 @@ class EventSynchronizer:
         if not self._file_handle:
             return
         
-        import orjson
-        line = orjson.dumps(event.to_dict()) + b"\n"
+        line = safe_orjson_dumps(event.to_dict()) + b"\n"
         self._file_handle.write(line)
         self._file_handle.flush()
 

@@ -75,6 +75,16 @@ class FaceCamera:
 
     def _capture_loop(self) -> None:
         """Background thread to capture frames at target FPS."""
+        # Initialize camera in the thread (was previously in start())
+        self._cap = cv2.VideoCapture(self.device)
+        if not self._cap.isOpened():
+            self.logger.error("camera_open_failed", device=self.device)
+            self._running = False
+            return
+        
+        # Calculate frame interval
+        self.frame_interval = 1.0 / self.fps if self.fps > 0 else 0
+        
         while self._running:
             loop_start = time.perf_counter()
             
@@ -100,9 +110,6 @@ class FaceCamera:
                     frame_index=self._frame_index
                 )
                 
-                # Emit face_found event if this is the first frame or face was lost
-                # (We'll let the processor handle face detection events)
-                
                 # Forward to processor
                 if self._process_callback:
                     try:
@@ -121,44 +128,15 @@ class FaceCamera:
         if self._running:
             return True
         
-        try:
-            # Open camera
-            self._cap = cv2.VideoCapture(self.device)
-            if not self._cap.isOpened():
-                self.logger.error("camera_open_failed", device=self.device)
-                return False
-            
-            # Set resolution
-            self._cap.set(cv2.CAP_PROP_FRAME_WIDTH, self.resolution[0])
-            self._cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self.resolution[1])
-            self._cap.set(cv2.CAP_PROP_FPS, self.fps)
-            
-            # Verify settings
-            actual_width = int(self._cap.get(cv2.CAP_PROP_FRAME_WIDTH))
-            actual_height = int(self._cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
-            actual_fps = self._cap.get(cv2.CAP_PROP_FPS)
-            
-            self.logger.info("camera_started", 
-                           session_id=self.session_id,
-                           device=self.device,
-                           requested_resolution=self.resolution,
-                           actual_resolution=[actual_width, actual_height],
-                           requested_fps=self.fps,
-                           actual_fps=actual_fps)
-            
-            self._running = True
-            self._paused = False
-            self._frame_index = 0
-            
-            # Start capture thread
-            self._capture_thread = threading.Thread(target=self._capture_loop, daemon=True)
-            self._capture_thread.start()
-            
-            return True
-            
-        except Exception as e:
-            self.logger.error("camera_start_failed", error=str(e))
-            return False
+        self._running = True
+        self._paused = False
+        self._frame_index = 0
+        
+        # Start capture thread (quick - camera init happens in _capture_loop)
+        self._capture_thread = threading.Thread(target=self._capture_loop, daemon=True)
+        self._capture_thread.start()
+        
+        return True
 
     def stop(self) -> bool:
         """Stop the camera capture."""

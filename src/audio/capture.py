@@ -15,6 +15,7 @@ import numpy as np
 from core.events import Event, EventType, ModalityType, create_audio_event
 from core.interfaces import AudioModalityInterface, ModalityStatus
 from core.logging import get_logger
+from core.serialization import safe_orjson_dumps
 from core.timestamps import TimestampGenerator
 
 from .listener import AudioListener
@@ -443,7 +444,7 @@ class AudioCapture(AudioModalityInterface):
             }
             
             # Write to states file
-            line = orjson.dumps(state_line) + b"\n"
+            line = safe_orjson_dumps(state_line) + b"\n"
             self._analysis_states_file.write(line)
             self._analysis_states_file.flush()
             

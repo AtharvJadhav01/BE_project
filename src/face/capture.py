@@ -15,6 +15,7 @@ import numpy as np
 from core.events import Event, EventType, ModalityType, create_face_event
 from core.interfaces import FaceModalityInterface, ModalityStatus
 from core.logging import get_logger
+from core.serialization import safe_orjson_dumps
 from core.timestamps import TimestampGenerator
 
 from .camera import FaceCamera, CameraFrame
@@ -753,7 +754,7 @@ class FaceCapture(FaceModalityInterface):
             
             # Write to features file
             import orjson
-            line = orjson.dumps(feature_line) + b"\n"
+            line = safe_orjson_dumps(feature_line) + b"\n"
             self._analysis_features_file.write(line)
             self._analysis_features_file.flush()
             
@@ -770,7 +771,7 @@ class FaceCapture(FaceModalityInterface):
             }
             
             # Write to states file
-            line = orjson.dumps(state_line) + b"\n"
+            line = safe_orjson_dumps(state_line) + b"\n"
             self._analysis_states_file.write(line)
             self._analysis_states_file.flush()
             
@@ -787,7 +788,7 @@ class FaceCapture(FaceModalityInterface):
                     "baseline_ready": analysis_result["baseline_ready"]
                 }
                 if hasattr(self, '_analysis_resnet_emotions_file') and self._analysis_resnet_emotions_file:
-                    line = orjson.dumps(resnet_emotion_line) + b"\n"
+                    line = safe_orjson_dumps(resnet_emotion_line) + b"\n"
                     self._analysis_resnet_emotions_file.write(line)
                     self._analysis_resnet_emotions_file.flush()
                 self.logger.debug("resnet_emotion_result_stored", emotion=resnet_emotion_estimate.get("emotion"), confidence=resnet_emotion_estimate.get("confidence"))
