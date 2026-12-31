@@ -163,8 +163,8 @@ class KeyboardFeatureExtractor(BaseFeatureExtractor):
         if modifiers:
             self._modifier_keys += 1
         
-        # Track inter-key interval
-        if self._last_key_time is not None:
+        # Track inter-key interval (only for printable keys, not modifiers or special keys)
+        if self._last_key_time is not None and is_printable:
             iki = (current_time - self._last_key_time) * 1000  # ms
             self._inter_key_intervals.append(iki)
             
