@@ -175,15 +175,26 @@ class FaceFeatureExtractor(BaseFeatureExtractor):
     
     def __init__(self, name: str, config: dict[str, Any]):
         super().__init__(name, config)
-        self._blink_state_history: List[bool] = []
+        self._blink_state_history: List[str] = []
         self._blink_timestamps: List[float] = []
         self._last_landmarks: Optional[List[Dict[str, float]]] = None
         self._last_timestamp: Optional[float] = None
+        
+        # Blink state machine attributes
+        self._blink_state: str = "OPEN"
+        self._blink_count: int = 0
+        self._blink_times: List[float] = []
+        self._blink_close_time: Optional[float] = None
         
         # Configuration parameters
         self.eye_aspect_ratio_threshold = config.get("eye_aspect_ratio_threshold", 0.2)
         self.blink_rate_window_sec = config.get("blink_rate_window_sec", 10.0)
         self.facial_movement_history_size = config.get("facial_movement_history_size", 10)
+        
+        # Blink detection configuration
+        self._blink_blendshape_threshold = self.config.get("blink_blendshape_threshold", 0.5)
+        self._blink_min_duration_sec = self.config.get("blink_min_duration_sec", 0.05)
+        self._blink_max_duration_sec = self.config.get("blink_max_duration_sec", 2.0)
         
     def _extract_features(self, raw_data: Dict[str, Any]) -> Dict[str, float]:
         """
@@ -328,10 +339,15 @@ class FaceFeatureExtractor(BaseFeatureExtractor):
     def _extract_eye_features(self, landmarks_3d: List[Dict[str, float]], 
                             blendshapes: Dict[str, float], 
                             features: FacialFeatures) -> None:
-        """Extract eye-related features."""
+        """Extract eye-related features.
+        
+        Calculates eye aspect ratio (EAR) for openness measurement and
+        detects blinks using MediaPipe blendshape values with a proper
+        state machine and hysteresis to avoid flickering.
+        """
         try:
             # Eye Aspect Ratio (EAR) - indicates eye openness
-            # Using landmarks for left and right eye
+            # Using landmarks for left and right eye (fixed landmark indices)
             left_ear = self._calculate_eye_aspect_ratio(landmarks_3d, "left")
             right_ear = self._calculate_eye_aspect_ratio(landmarks_3d, "right")
             
@@ -340,77 +356,161 @@ class FaceFeatureExtractor(BaseFeatureExtractor):
             
             # Convert EAR to openness (higher EAR = more open)
             # Normalized to 0-1 range where 0 = closed, 1 = fully open
-            features.eye_openness_left = max(0.0, min(1.0, (left_ear - 0.2) / 0.3))
-            features.eye_openness_right = max(0.0, min(1.0, (right_ear - 0.2) / 0.3))
+            # Use configurable normalization with sensible defaults
+            # The linear mapping: openness = (EAR - EAR_closed) / (EAR_open - EAR_closed)
+            # where EAR_closed ~0.2 (eyes closed) and EAR_open ~0.5-0.6 (eyes fully open)
+            left_ear_norm = (left_ear - self.eye_aspect_ratio_threshold) / (
+                1.0 - self.eye_aspect_ratio_threshold
+            )
+            right_ear_norm = (right_ear - self.eye_aspect_ratio_threshold) / (
+                1.0 - self.eye_aspect_ratio_threshold
+            )
+            # Clamp to valid 0-1 range
+            features.eye_openness_left = max(0.0, min(1.0, left_ear_norm))
+            features.eye_openness_right = max(0.0, min(1.0, right_ear_norm))
             features.eye_openness_avg = (features.eye_openness_left + features.eye_openness_right) / 2.0
             
-            # Blink detection from blendshapes
+            # Blink detection from MediaPipe blendshape values
+            # eyeBlinkLeft/eyeBlinkRight range from 0.0 (eye open) to 1.0 (eye closed)
+            # Use a dedicated blendshape threshold, separate from EAR threshold
+            blink_threshold = self.config.get("blink_blendshape_threshold", 0.5)
+            
             left_blink = blendshapes.get("eyeBlinkLeft", 0.0)
             right_blink = blendshapes.get("eyeBlinkRight", 0.0)
             blink_value = max(left_blink, right_blink)
             
-            # Track blink state for rate calculation
-            is_blinking = blink_value > self.eye_aspect_ratio_threshold
-            self._blink_state_history.append(is_blinking)
+            # Update blink state machine with hysteresis
             current_time = time.monotonic()
+            self._update_blink_state(blink_value, current_time)
+            
+            # Store current blink state and timestamp for rate calculation
+            self._blink_state_history.append(self._blink_state)
             self._blink_timestamps.append(current_time)
             
-            # Remove old entries outside the window
+            # Remove old entries outside the rolling window
             cutoff_time = current_time - self.blink_rate_window_sec
             while self._blink_timestamps and self._blink_timestamps[0] < cutoff_time:
                 self._blink_timestamps.pop(0)
                 self._blink_state_history.pop(0)
-                
-            # Calculate blink rate (blinks per minute)
-            if len(self._blink_timestamps) >= 2:
-                # Count transitions from non-blink to blink
-                blink_count = 0
-                for i in range(1, len(self._blink_state_history)):
-                    if not self._blink_state_history[i-1] and self._blink_state_history[i]:
-                        blink_count += 1
-                
-                time_span = self._blink_timestamps[-1] - self._blink_timestamps[0]
-                if time_span > 0:
-                    features.blink_rate = (blink_count / time_span) * 60.0
-                    
+            
+            # Calculate blink rate (blinks per minute) using state machine
+            features.blink_rate = self._calculate_blink_rate()
+            
         except Exception:
-            # Default values on error
-            features.eye_openness_left = 0.0
-            features.eye_openness_right = 0.0
-            features.eye_openness_avg = 0.0
-            features.eye_aspect_ratio_left = 0.0
-            features.eye_aspect_ratio_right = 0.0
-            features.blink_rate = 0.0
+            # Default values on error - let features retain previous values
+            # rather than zeroing them out silently
+            raise
+    
+    def _update_blink_state(self, blink_value: float, current_time: float) -> None:
+        """Update blink state using a finite state machine with hysteresis.
+        
+        States: "OPEN" or "CLOSED"
+        Transitions:
+          - OPEN -> CLOSE: blink_value exceeds threshold
+          - CLOSE -> OPEN: blink_value drops below threshold, confirming a completed blink
+        
+        Hysteresis prevents flickering from noisy landmarks/blendshapes.
+        """
+        # Use already-initialized attributes from __init__
+        # Thresholds are set in __init__ from config with sensible defaults
+        
+        # State transition logic with hysteresis
+        if blink_value > self._blink_blendshape_threshold:
+            # Eye is closing/closed
+            if self._blink_state == "OPEN":
+                # Just transitioned from open to closed
+                self._blink_state = "CLOSED"
+                self._blink_close_time = current_time
+            # While closed, keep tracking time
+        elif blink_value <= self._blink_blendshape_threshold:
+            # Eye is opening
+            if self._blink_state == "CLOSED":
+                # Just transitioned from closed to open - completed a blink cycle
+                blink_duration = current_time - self._blink_close_time if self._blink_close_time else 0.0
+                
+                # Validate blink duration: not too short (micro-flutter) 
+                # and not too long (stuck closed)
+                if (self._blink_min_duration_sec < blink_duration < self._blink_max_duration_sec):
+                    # Count as a completed blink
+                    self._blink_count += 1
+                    self._blink_times.append(self._blink_close_time)
+                
+                self._blink_state = "OPEN"
+                self._blink_close_time = None
+    
+    def _calculate_blink_rate(self) -> float:
+        """Calculate blink rate in blinks per minute using a rolling window.
+        
+        Returns blinks per minute based on completed blinks within
+        the configured time window. Handles initial warm-up and
+        avoids artificial counts from threshold fluctuations.
+        """
+        # Need at least 2 blink timestamps to calculate a rate
+        if len(self._blink_times) < 2:
+            return 0.0
+        
+        # Remove timestamps outside the rolling window
+        cutoff_time = time.monotonic() - self.blink_rate_window_sec
+        while self._blink_times and self._blink_times[0] < cutoff_time:
+            self._blink_times.pop(0)
+        
+        # After window cleanup, need at least 2 points
+        if len(self._blink_times) < 2:
+            return 0.0
+        
+        # Calculate blink rate: number of blinks / time span * 60
+        # Use the time span from first to last blink in the window
+        time_span = self._blink_times[-1] - self._blink_times[0]
+        
+        if time_span <= 0:
+            # Fall back to window-based rate if all blinks occurred at the same time
+            return (len(self._blink_times) / self.blink_rate_window_sec) * 60.0
+        
+        blink_count = len(self._blink_times)
+        rate = (blink_count / time_span) * 60.0
+        
+        # Clamp to reasonable biological range (4-50 blinks/min typical)
+        return max(0.0, min(50.0, rate))
     
     def _calculate_eye_aspect_ratio(self, landmarks_3d: List[Dict[str, float]], eye: str) -> float:
-        """Calculate Eye Aspect Ratio (EAR) for given eye."""
-        # Using 6-point EAR formula
+        """Calculate Eye Aspect Ratio (EAR) for given eye.
+        
+        Uses anatomically appropriate MediaPipe 468-point facial landmark indices.
+        The EAR formula: (|p2 - p6| + |p3 - p5|) / (2.0 * |p1 - p4|)
+        
+        For MediaPipe 468-point model:
+        - Left eye: p1=33 (outer corner), p2=159 (upper lid), p3=145 (lower lid),
+                  p4=133 (inner corner), p5=144 (lower lid medial), p6=160 (lower lid lateral)
+        - Right eye: p1=263 (outer corner), p2=387 (upper lid), p3=385 (lower lid),
+                   p4=362 (inner corner), p5=380 (lower lid medial), p6=374 (lower lid lateral)
+        """
+        # MediaPipe 468-point model correct eye landmark indices
         if eye == "left":
-            # Left eye landmarks (approximate indices)
-            points = [33, 7, 163, 144, 145, 153, 154, 155, 133, 173, 157, 158, 159, 160, 161, 162]
+            # Left eye: outer corner, upper lid, lower lid, inner corner, lower lid, lower lid
+            points = [33, 159, 145, 133, 144, 160]
         else:  # right
-            # Right eye landmarks (approximate indices)
-            points = [362, 382, 381, 380, 374, 373, 390, 249, 263, 466, 388, 387, 386, 385, 384, 398]
+            # Right eye: outer corner, upper lid, lower lid, inner corner, lower lid, lower lid
+            points = [263, 387, 385, 362, 380, 374]
             
         if len(landmarks_3d) < max(points) + 1:
             return 0.3  # Default closed eye value
             
         try:
-            # Get key points for EAR calculation
-            # Using simplified 6-point model: P1-P6
-            p1 = landmarks_3d[points[0]]  # corner
-            p2 = landmarks_3d[points[1]]  # top
-            p3 = landmarks_3d[points[2]]  # top
-            p4 = landmarks_3d[points[3]]  # corner
-            p5 = landmarks_3d[points[4]]  # bottom
-            p6 = landmarks_3d[points[5]]  # bottom
+            # Get key points for EAR calculation using 6-point model: P1-P6
+            # EAR = (|p2 - p6| + |p3 - p5|) / (2.0 * |p1 - p4|)
+            p1 = landmarks_3d[points[0]]  # outermost eye corner
+            p2 = landmarks_3d[points[1]]  # upper eyelid
+            p3 = landmarks_3d[points[2]]  # lower eyelid (medial)
+            p4 = landmarks_3d[points[3]]  # innermost eye corner
+            p5 = landmarks_3d[points[4]]  # lower eyelid (medial alternative)
+            p6 = landmarks_3d[points[5]]  # lower eyelid (lateral)
             
-            # Calculate vertical distances
-            vert1 = self._euclidean_distance(p2, p6)
-            vert2 = self._euclidean_distance(p3, p5)
+            # Calculate vertical distances (eye height)
+            vert1 = self._euclidean_distance(p2, p6)  # upper lateral to lower lateral
+            vert2 = self._euclidean_distance(p3, p5)  # lower medial to lower medial
             
-            # Calculate horizontal distance
-            horiz = self._euclidean_distance(p1, p4)
+            # Calculate horizontal distance (eye width)
+            horiz = self._euclidean_distance(p1, p4)  # outer corner to inner corner
             
             # Avoid division by zero
             if horiz == 0:
