@@ -133,66 +133,94 @@ All modalities share a **`TimestampGenerator`** that provides both monotonic (se
 
 > **Not used/optional**: aubio (pitch detection fallback when unavailable), Git LFS (for model weights), CUDA (auto-detected, CPU fallback supported)
 
+
 ## System Architecture
 
 ```mermaid
 flowchart TB
-    subgraph UI "Desktop UI (PySide6)"
-        MW[Main Window]
-        FP[Face Analysis Panel]
-        AP[Audio Analysis Panel]
-        KP[Keyboard Analysis Panel]
-        OH[Overall Human State Panel]
-        EX[Explanation Panel]
-        MC[Multimodal Contribution Panel]
+
+    subgraph UI["Desktop UI (PySide6)"]
+        MW["Main Window"]
+        FP["Face Analysis Panel"]
+        AP["Audio Analysis Panel"]
+        KP["Keyboard Analysis Panel"]
+        OH["Overall Human State Panel"]
+        EX["Explanation Panel"]
+        MC["Multimodal Contribution Panel"]
     end
 
-    subgraph SESSION "Session Management"
-        SM[Session Manager]
-        SM0[State Machine: ready → recording → paused → stopped]
-        MS[Session Store (SessionStore)]
-        SQ[Timestamp Generator (monotonic + wallclock)]
+    subgraph SESSION["Session Management"]
+        SM["Session Manager"]
+        SM0["Session State Machine"]
+        MS["Session Store"]
+        SQ["Timestamp Generator"]
     end
 
-    subgraph CAPTURE "Modality Capture"
-        FC[FaceCapture] -->|video frames| FD[Face Detector (MediaPipe)]
-        FC -->|features| FP
-        AC[AudioCapture] -->|audio chunks| AD[Audio Processor]
-        AC -->|features| AP
-        KC[KeyboardCapture] -->|key events| KD[Keyboard Processor]
-        KC -->|features| KP
+    subgraph CAPTURE["Modality Capture"]
+        FC["Face Capture"]
+        FD["Face Detector (MediaPipe)"]
+        AC["Audio Capture"]
+        AD["Audio Processor"]
+        KC["Keyboard Capture"]
+        KD["Keyboard Processor"]
     end
 
-    subgraph PROCESS "Feature Processing & Analysis"
-        FD -->|landmarks/blendshapes| FP(FaceFeatureExtractor)
-        AD -->|audio chunks| AFAudioFeatureExtractor
-        KD -->|key events| KAKeyboardFeatureExtractor
-        FP -->|feature dicts| BF[Baseline Managers (face/audio/kbd)]
-        AFAudioFeatureExtractor -->|feature dicts| BF
-        KAKeyboardFeatureExtractor -->|feature dicts| BF
+    subgraph PROCESS["Feature Processing and Analysis"]
+        FEX["Face Feature Extractor"]
+        AEX["Audio Feature Extractor"]
+        KEX["Keyboard Feature Extractor"]
+        BF["Baseline Managers"]
     end
 
-    subgraph FUSE "Multimodal Fusion"
-        direction TB
-        FE[HumanStateEstimator] -->|fuse evidence| FE2[Fusion Engine]
-        FE2 -->|confidence-weighted fusion| OH
-        FE2 -->|explanation generation| EX
-        FE2 -->|modality contributions| MC
+    subgraph FUSE["Multimodal Fusion"]
+        FE["Human State Estimator"]
+        FE2["Fusion Engine"]
     end
 
-    subgraph STORE "Data Storage"
-        direction TB
-        SF[Session Store] -->|session.json| MS
-        SF -->|JSONL files| SQ
-        SF -->|WAV chunks| AD
+    subgraph STORE["Data Storage"]
+        SF["Session Data Storage"]
+        SJ["Session Metadata (JSON)"]
+        JL["Feature and Event Records (JSONL)"]
+        WAV["Audio Recordings (WAV)"]
     end
 
-    MW -->|user input| SM
-    SM -->|modalities| CAPTURE
-    SM -->|fuse| FUSE
-    SM -->|persist| STORE
-    CAPTURE -->|feature dicts| PROCESS
-    PROCESS -->|feature dicts| FUSE
+    MW --> SM
+
+    SM --> SM0
+    SM --> FC
+    SM --> AC
+    SM --> KC
+
+    FC --> FD
+    FD --> FEX
+
+    AC --> AD
+    AD --> AEX
+
+    KC --> KD
+    KD --> KEX
+
+    FEX --> BF
+    AEX --> BF
+    KEX --> BF
+
+    BF --> FE
+    FE --> FE2
+
+    FE2 --> OH
+    FE2 --> EX
+    FE2 --> MC
+
+    FEX --> FP
+    AEX --> AP
+    KEX --> KP
+
+    SM --> SQ
+    SM --> SF
+    SF --> MS
+    SF --> SJ
+    SF --> JL
+    SF --> WAV
 ```
 
 ### Module Responsibilities
