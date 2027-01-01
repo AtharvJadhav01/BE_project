@@ -126,6 +126,8 @@ class FaceAnalysisPanel(QWidget):
     
     def __init__(self, parent: Optional[QWidget] = None):
         super().__init__(parent)
+        self.logger = get_logger(__name__)
+        
         layout = QVBoxLayout(self)
         layout.setContentsMargins(12, 12, 12, 12)
         layout.setSpacing(8)
@@ -702,7 +704,11 @@ class SessionStateWorker(QObject):
         state = self.session_manager.state.value
         self.state_changed.emit(state)
 
-        if self.session_manager.metadata:
+        # Only emit duration if session is NOT actively recording.
+        # _update_duration() is the authoritative source for elapsed time during active sessions.
+        # During active session, duration_ms is None, and emitting 0 would reset the counter
+        # competing with _update_duration(), causing the duration label to blink.
+        if self.session_manager.metadata and self.session_manager.state.value != "recording":
             self.session_updated.emit(
                 self.session_manager.metadata.session_id,
                 self.session_manager.metadata.duration_ms or 0,
@@ -1017,14 +1023,19 @@ class MainWindow(QMainWindow):
         QMessageBox.critical(self, "Error", error_msg)
 
     def _update_duration(self) -> None:
-        """Update the duration display."""
-        if self.session_manager and self.session_manager.metadata:
-            duration = self.session_manager.metadata.duration_ms or 0
-            self.session_info.update_session_info(
-                self.session_manager.metadata.session_id,
-                duration,
-                self.session_manager.metadata.enabled_modalities
-            )
+        """Update the duration display with accurate elapsed time."""
+        if not self.session_manager or not self.session_manager.metadata:
+            return
+        
+        # Calculate elapsed time from session start using timestamp generator
+        current_elapsed_monotonic = self.session_manager.timestamp_generator.now_monotonic()
+        elapsed_ms = int(current_elapsed_monotonic * 1000)
+        
+        self.session_info.update_session_info(
+            self.session_manager.metadata.session_id,
+            elapsed_ms,
+            self.session_manager.metadata.enabled_modalities
+        )
 
     def _poll_face_analysis(self) -> None:
         """Poll face analysis data from the face capture modality."""
