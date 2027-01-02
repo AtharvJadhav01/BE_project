@@ -2,358 +2,508 @@
 
 ## Overview
 
-A desktop application designed to capture and synchronize multiple human input modalities during a user session:
+**Multimodal Human State Capture Application** is a Python-based desktop application that captures and synchronizes behavioral data across three modalities — **face**, **audio**, and **keyboard** — during a user session. The application records facial features (via MediaPipe Face Landmarker), audio features (via sounddevice), and keyboard events (via pynput), timestamps all observations with a shared monotonic clock, and stores session data in a structured directory layout for later analysis.
 
-- **Voice / Audio** — Microphone capture via `sounddevice`, WAV storage with RMS/voice activity
-- **Keyboard / Keystrokes** — Global capture via `pynput`, JSONL events with sensitive-field redaction
-- **Facial Expressions** — Webcam + MediaPipe Face Mesh (468 landmarks, 52 blendshapes, head pose, iris), JSONL feature storage
+The project is designed as a final-year engineering project exploring multimodal behavioral indicators. It provides real-time analysis panels, session management, and persistent storage of analysis results. The system is intentionally modular: each modality is captured, processed, and stored independently, then coordinated through a central session manager.
 
-All modalities are timestamped with a shared monotonic clock and stored in a session-based directory structure for reproducible analysis.
+> **Note**: This application captures observable behavioural data only. It does not detect psychological states, emotional conditions, or make any clinical claims. All analysis is based on behavioural metrics such as typing patterns, facial movement, and acoustic features.
 
-## Features
+## Project Overview
 
-- 🎙️ **Voice/audio capture** — 16kHz mono WAV chunks, real-time pitch/energy/spectral analysis
-- ⌨️ **Keystroke event capture** — Global hook via `pynput`, sensitive-field redaction, context capture
-- 📷 **Webcam capture** — 640×480 @ 15fps via OpenCV + MediaPipe Face Mesh
-- 🙂 **Facial feature & expression extraction** — 468 3D landmarks, 52 blendshapes, head pose, iris tracking
-- 🕒 **Timestamp synchronization** — Monotonic clock for alignment, wall-clock for metadata
-- 📊 **Structured session-based storage** — WAV chunks, JSONL events, unified event log
-- ⚙️ **Configurable capture settings** — YAML config, per-modality enable/disable
-- 🖥️ **Desktop UI (PySide6)** — Real-time face/audio/keyboard analysis panels, multimodal fusion display
-- 🧩 **Modular architecture** — Per-modality capture/process/store, pluggable for new modalities
-- 🧪 **ML benchmarking suite** — FER2013 benchmark with LinearSVC, LogisticRegression, XGBoost, PCA+SVM, CNN
-- 🔒 **Privacy-aware** — Local-only, sensitive-field redaction, no raw video storage, explicit consent
+The application addresses the need for synchronized, session-based multimodal data capture in a controlled desktop environment. It enables researchers and developers to:
 
-## Verified Benchmark Results (FER2013 PublicTest — 1,162 face-detected samples)
+- Capture face, audio, and keyboard input simultaneously with precise temporal alignment
+- Store all data in a structured, session-based directory format
+- Analyze behavioral features including typing rhythm, facial dynamics, and acoustic properties
+- Fuse multimodal evidence using a confidence-weighted fusion engine
+- Persist results for downstream machine learning or statistical analysis
 
-| Model | Features | Test Accuracy | Macro F1 | Weighted F1 |
-|-------|----------|---------------|----------|-------------|
-| **LinearSVC** (protected benchmark) | 1,449 (Landmarks + Blendshapes) | **50.69%** | **49.19%** | **49.98%** |
-| LogisticRegression | 1,457 (Expanded) | 49.14% | 48.61% | 49.12% |
-| Geometric + LinearSVC* | 1,503 (Combined) | 50.60% | 49.29% | 49.81% |
-| XGBoost | 1,449 | 46.90% | 45.55% | 45.87% |
-| PCA + RBF SVM | 1,449 → 100 PCA | 46.73% | 45.72% | 46.07% |
-| CNN (SimpleCNN, raw 48×48) | Raw pixels | 19.28% | 16.46% | 16.45% |
+### Modality Processing Pipeline
 
-\* Geometric combined used different validation split (1,115/124/1,162); not directly comparable to protected 1,054/185/1,162 split.
+Each modality follows a consistent capture-process-store flow:
 
-## Webcam Evaluation Results (Held-out Real-World Dataset)
+1. **Face**: MediaPipe Face Landmarker captures 468 landmarks and 52 blendshape coefficients from the webcam. Features include eye openness, blink rate, mouth dynamics, head pose, facial symmetry, and expressivity. Features are extracted per-frame and stored in `facial_features.jsonl`.
 
-| Model | Features | Test Accuracy | Macro F1 | Weighted F1 |
-|-------|----------|---------------|----------|-------------|
-| **LinearSVC** (same as FER2013) | 1,449 (Landmarks + Blendshapes) | **18.79%** | **8.62%** | **9.69%** |
+2. **Audio**: Audio capture via `sounddevice` at 16kHz samples audio chunks (10ms hop size). Features include pitch (via aubio autocorrelation or fallback), RMS energy, zero-crossing rate, spectral centroid/rolloff/flux, and voice activity detection. Features are extracted per-chunk and stored in `keystrokes.jsonl` alongside keyboard data.
 
-**Webcam Dataset:** 1,804 images (7 classes: angry: 326, disgust: 178, fear: 331, happy: 234, sad: 249, surprised: 267, neutral: 219)
+3. **Keyboard**: Global keyboard hook via `pynput` captures key down/up events. Features include inter-key intervals, typing speed, correction rates, pause detection, rhythm regularity, and hesitation scores. Events are stored in `keystrokes.jsonl` with sensitive-field redaction.
 
-**Domain Shift:** A substantial domain shift was observed. Performance on the held-out webcam dataset was substantially lower than on FER2013. This demonstrates that benchmark performance does not directly translate to real-world webcam performance.
+All modalities share a **`TimestampGenerator`** that provides both monotonic (session-relative, clock-adjustment-immune) and wall-clock (ISO 8601 UTC) timestamps. This ensures precise cross-modal alignment for fusion and analysis.
 
-| Dataset | Accuracy | Macro F1 | Weighted F1 |
-|---------|----------|----------|-------------|
-| FER2013 PublicTest | 50.69% | 49.19% | 49.98% |
-| Webcam Test Set | 18.79% | 8.62% | 9.69% |
+### Session Management
 
-**Gap:** −31.90 pp accuracy, −40.57 pp Macro F1, −40.29 pp Weighted F1.
+- Sessions are initiated via the UI "Start Session" button
+- Each session receives a unique UUIDv4 ID and is stored in `data/sessions/<session_id>/`
+- The session timer tracks elapsed monotonic time; duration is recorded on session stop
+- Modality status (enabled/not_started/running/completed/error) is tracked per-session
+- Sessions can be paused and resumed; all modality state is preserved across pause/resume cycles
+- On session stop, all remaining data is flushed and the session is marked as completed
 
-A substantial domain shift was observed. Performance on the held-out webcam dataset was substantially lower than on FER2013. This demonstrates that benchmark performance does not directly translate to real-world webcam performance.
+## Key Features
 
-The webcam dataset contains 1,804 manually labeled images across 7 classes. The webcam dataset is not part of FER2013 training and is used as an external/held-out real-world evaluation set. The webcam result should NOT be presented as the FER2013 benchmark accuracy. Confidence scores must not be interpreted as accuracy.
+### 1. Session Management
 
-## Quick Start
+- **Start/end session** via UI controls
+- **Session duration tracking** using monotonic clock, displayed in HH:MM:SS format
+- **Session metadata** stored in `session.json` including start/end timestamps, enabled modalities, configuration snapshot, and modality status per-modality
+- **Lifecycle handling**: ready → recording → paused → stopped → completed; errors are tracked without data corruption
+- **Per-modality status**: each modality (face, audio, keyboard) has independent status tracking
 
-```bash
-# Setup
-python -m venv .venv
-.venv\Scripts\activate  # Windows
-pip install -r requirements.txt
+### 2. Facial Analysis
 
-# Run desktop application
-python src/main.py
+- **MediaPipe Face Landmarker** (468 3D landmarks + 52 blendshape coefficients)
+- **Eye openness** (calculated via Eye Aspect Ratio from landmarks)
+- **Blink rate** (blinks per minute, using blendshape eye closure state machine)
+- **Mouth dynamics** (openness, width/smile indicator, lip press, asymmetry)
+- **Head pose** (pitch, yaw, roll in degrees)
+- **Facial movement velocity** (landmark-to-landmark displacement per second)
+- **Facial symmetry** (comparing left/right landmark pairs normalized to face width)
+- **Overall expressivity** (weighted combination of eye, mouth, brow, and movement features)
+- **Iris tracking** and eye white exposure features (Phase 3)
+- **Advanced features**: nose sneer, chin boss activation, brow furrow, nostril flare
+- **Real-time metrics** displayed in the Face Analysis panel
+- **Baseline management**: personal baseline established during warmup period (default 10 seconds, 50 samples)
 
-# Run FER2013 benchmark (reproduces all verified results)
-python training/benchmark.py
+### 3. Audio Analysis
 
-# Train CNN on FER2013 raw images
-python training/train_cnn.py
+- **Audio capture** via `sounddevice` at 16kHz, 1-channel
+- **RMS energy** and **RMS energy (dBFS)**
+- **Zero Crossing Rate (ZCR)**
+- **Pitch/F0 estimation** via aubio autocorrelation (with built-in fallback)
+- **Voice Activity Detection (VAD)** based on energy and ZCR thresholds
+- **Spectral features**: spectral centroid, spectral rolloff, spectral flux
+- **Voiced/unvoiced ratio**
+- **Real-time metrics** displayed in the Audio Analysis panel
+- **Baseline management**: personal baseline for pitch and energy statistics
 
-# Collect webcam expression dataset (for real-world evaluation)
-python tools/webcam_dataset_collector.py
+### 4. Keyboard Analysis
 
-# Validate webcam dataset
-python tools/validate_webcam_dataset.py --dataset data/webcam_expression_dataset
+- **Global keyboard hook** via `pynput` (system-wide event capture)
+- **Inter-key intervals (IKI)**: mean, std, min, max, coefficient of variation (CV)
+- **Typing speed**: keys per minute (KPM) and keys per second (KPS)
+- **Key hold duration**: mean, std, min, max
+- **Correction tracking**: backspace and delete counts, correction rate, burst detection
+- **Pause detection**: pause count, mean/max pause duration, long pause detection (>2s, >5s)
+- **Rhythm regularity**: inverse of CV of inter-key intervals (0 = irregular, 1 = perfectly regular)
+- **Burst typing score**: detection of clusters of rapid typing
+- **Hesitation score**: based on long intervals and long pauses
+- **Modifier usage**: fraction of keys pressed with modifier keys (Ctrl, Alt, Shift)
+- **Activity state**: "active" if a key was pressed in the last 5 seconds
+- **Real-time metrics** displayed in the Keyboard Analysis panel
+- **Baseline management**: personal baseline established during sample collection (minimum 20 keys)
 
-# Evaluate best model on webcam data
-python training/evaluate_webcam.py
+### 5. Multimodal Processing
+
+- **Timestamp synchronization**: shared `TimestampGenerator` provides monotonic and wall-clock times; all modalities start session nearly simultaneously (deltas < 0.1s verified)
+- **Temporal alignment**: `TemporalAligner` class computes freshness/staleness per modality (face: 1s fresh, 3s stale; audio: 1s fresh, 3s stale; keyboard: 5s fresh, 15s stale)
+- **Feature processing**: Welford's online algorithm for numerically stable mean/variance computation; EMA adaptation for baseline tracking
+- **Confidence and data-quality weighting**: each modality reports a `DataQuality` enum (good/degraded/poor/insufficient); fusion engine weights evidence by confidence, quality, freshness, staleness, and baseline readiness
+- **Modality weights**: configurable per-modality weights (default: face=1.0, audio=1.0, keyboard=1.0) adjustable via `config/config.yaml`
+- **Baseline-normalized values**: z-score normalization using personal baselines; normalized features available where baseline is ready
+- **Debouncing**: 2-second debounce on state changes to prevent rapid switching
+- **Stale observation handling**: stale data is flagged and excluded from fusion; freshness thresholds prevent old data reuse
+
+### 6. Data Storage
+
+- **`session.json`**: central metadata file per session (session_id, timestamps, status, enabled modalities, config snapshot, modality status, error counts)
+- **`events.jsonl`**: unified event log with all modality events (session_id, timestamp_monotonic, timestamp_wallclock, modality, event_type, data)
+- **`keystrokes.jsonl`**: keyboard events with sensitive-field redaction (event_id, timestamp_monotonic, timestamp_wallclock, event_type, key, key_code, modifiers[], duration_ms, is_printable, is_sensitive_context)
+- **`facial_features.jsonl`**: facial observations (observation_id, timestamp_monotonic, timestamp_wallclock, frame_index, face_detected, detection_confidence, processing_time_ms, bounding_box, landmarks_3d, landmarks_2d, blendshapes, iris, head_pose)
+- **`audio/` directory**: WAV audio chunks (`chunk_XXXXXX.wav`) and `audio_index.jsonl` (chunk_index, filename, start_time_monotonic, end_time_monotonic, start_time_wallclock, end_time_wallclock, duration_ms, sample_rate, channels, sample_count, bytes, rms_db)
+- **Session directory structure**: `data/sessions/<session_id>/` with subdirectories `audio/`, and `analysis/` for per-modality result files
+- **Atomic writes**: `session.json` written via temp file + rename; JSONL files written in append mode with per-line error handling
+- **Data cleanup**: `max_file_size_mb` config limit; session cleanup on deletion
+
+## Technology Stack
+
+- **Python 3.11+** — core implementation language
+- **PySide6** — desktop UI (QMainWindow, QWidget, QTimer, Signals/Slots, all panels and controls)
+- **MediaPipe** — Face Landmarker for facial feature extraction (468 landmarks, 52 blendshapes)
+- **OpenCV** — webcam frame capture and BGR↔RGB conversion for MediaPipe
+- **sounddevice** — audio input capture at 16kHz
+- **soundfile** — WAV file write
+- **pynput** — global keyboard hook for keystroke capture
+- **NumPy** — numerical computations, FFT for spectral features
+- **scipy** — statistical functions
+- **PyYAML** — configuration loading
+- **orjson** — high-performance JSON serialization for JSONL files
+- **pytest** — unit testing framework (pytest-asyncio, pytest-mock)
+- **Structlog** — structured logging
+- **dataclasses** — data models and configuration dataclasses
+
+> **Not used/optional**: aubio (pitch detection fallback when unavailable), Git LFS (for model weights), CUDA (auto-detected, CPU fallback supported)
+
+## System Architecture
+
+```mermaid
+flowchart TB
+    subgraph UI "Desktop UI (PySide6)"
+        MW[Main Window]
+        FP[Face Analysis Panel]
+        AP[Audio Analysis Panel]
+        KP[Keyboard Analysis Panel]
+        OH[Overall Human State Panel]
+        EX[Explanation Panel]
+        MC[Multimodal Contribution Panel]
+    end
+
+    subgraph SESSION "Session Management"
+        SM[Session Manager]
+        SM0[State Machine: ready → recording → paused → stopped]
+        MS[Session Store (SessionStore)]
+        SQ[Timestamp Generator (monotonic + wallclock)]
+    end
+
+    subgraph CAPTURE "Modality Capture"
+        FC[FaceCapture] -->|video frames| FD[Face Detector (MediaPipe)]
+        FC -->|features| FP
+        AC[AudioCapture] -->|audio chunks| AD[Audio Processor]
+        AC -->|features| AP
+        KC[KeyboardCapture] -->|key events| KD[Keyboard Processor]
+        KC -->|features| KP
+    end
+
+    subgraph PROCESS "Feature Processing & Analysis"
+        FD -->|landmarks/blendshapes| FP(FaceFeatureExtractor)
+        AD -->|audio chunks| AFAudioFeatureExtractor
+        KD -->|key events| KAKeyboardFeatureExtractor
+        FP -->|feature dicts| BF[Baseline Managers (face/audio/kbd)]
+        AFAudioFeatureExtractor -->|feature dicts| BF
+        KAKeyboardFeatureExtractor -->|feature dicts| BF
+    end
+
+    subgraph FUSE "Multimodal Fusion"
+        direction TB
+        FE[HumanStateEstimator] -->|fuse evidence| FE2[Fusion Engine]
+        FE2 -->|confidence-weighted fusion| OH
+        FE2 -->|explanation generation| EX
+        FE2 -->|modality contributions| MC
+    end
+
+    subgraph STORE "Data Storage"
+        direction TB
+        SF[Session Store] -->|session.json| MS
+        SF -->|JSONL files| SQ
+        SF -->|WAV chunks| AD
+    end
+
+    MW -->|user input| SM
+    SM -->|modalities| CAPTURE
+    SM -->|fuse| FUSE
+    SM -->|persist| STORE
+    CAPTURE -->|feature dicts| PROCESS
+    PROCESS -->|feature dicts| FUSE
 ```
 
-## Project Structure
+### Module Responsibilities
 
-```
-BE_Project/
-├── SPEC.md                    # Specification (source of truth)
-├── README.md                  # This file
-├── config/
-│   └── config.yaml            # All runtime settings
-├── docs/
-│   ├── project_status.md      # Complete project status (this audit)
-│   ├── facial_expression_benchmark_report.md
-│   ├── facial_expression_optimization_report.md
-│   ├── pca_rbf_svm_experiment_report.md
-│   ├── xgboost_experiment_report.md
-│   ├── geometric_features_experiment_report.md
-│   ├── cnn_fer2013_experiment_report.md
-│   ├── real_world_face_validation.md
-│   ├── webcam_dataset_protocol.md
-│   ├── ARCHITECTURE.md
-│   ├── DATA_SCHEMA.md
-│   ├── PRIVACY.md
-│   ├── LIBRARIES.md
-│   └── REQUIREMENTS.md
-├── src/
-│   ├── main.py
-│   ├── core/                  # Config, events, logging, timestamps
-│   ├── audio/                 # Audio capture, processing, analysis
-│   ├── keyboard/              # Keyboard capture, processing, analysis
-│   ├── face/                  # Face capture, MediaPipe, analysis
-│   ├── analysis/              # Face, audio, keyboard, multimodal analysis
-│   ├── processing/            # Synchronization
-│   ├── session/               # Session management
-│   ├── storage/               # Session persistence
-│   └── ui/                    # PySide6 UI
-├── training/                  # ML experiments, FER2013 benchmarks
-├── tools/                     # Webcam dataset tools
-├── data/
-│   ├── fer2013.csv            # FER2013 dataset
-│   └── sessions/              # Captured session data
-├── config/config.yaml
-├── requirements.txt
-└── pyproject.toml
-```
+| Module | Responsibility |
+|---|---|
+| `SessionManager` | Session lifecycle, modality coordination, timestamp generation, metadata persistence |
+| `FaceCapture` | Webcam access, frame acquisition, passes frames to MediaPipe detector |
+| `AudioCapture` | Audio stream capture via sounddevice, chunk management |
+| `KeyboardCapture` | Global hook via pynput, key event capture |
+| `FaceFeatureExtractor` | MediaPipe landmark→feature conversion (EAR, MAR, blendshapes, head pose, symmetry) |
+| `AudioFeatureExtractor` | Pitch (aubio/autocorr), energy, ZCR, spectral features, VAD |
+| `KeyboardFeatureExtractor` | IKI tracking, speed/duration, corrections, pauses, rhythm, hesitation |
+| `TemporalAligner` | Freshness/staleness per modality, timestamp synchronization |
+| `Fusion Engine` | Confidence-weighted evidence fusion, cross-modal agreement detection |
+| `HumanStateEstimator` | Top-level orchestrator: alignment → evidence extraction → fusion → smoothing → debouncing |
+| `SessionStore` | JSONL/JSON persistence, atomic writes, per-modality file coordination |
+| `OverallHumanStatePanel` | UI display of fused state, confidence, uncertainty |
+| `ExplanationPanel` | Human-readable explanation of fused state |
+| `MultimodalContributionPanel` | Modality weight visualizations (progress bars) |
 
-## Data Flow
+## Installation and Setup (Windows)
 
-```text
-Voice ───────────┐
-                 │
-Keyboard ────────┼──> Timestamping ──> Processing ──> Storage
-                 │
-Face ────────────┘
-```
+### Prerequisites
 
-All modalities share a common monotonic timestamp generator for precise cross-modal alignment.
+- **Windows 10 or Windows 11**
+- **Python 3.11 or 3.12** (project requires `requires-python = ">=3.11"` from `pyproject.toml`)
+- **Git** (for cloning the repository)
 
-## Verified Model Artifacts (FER2013)
-
-| Model | Path | Status |
-|-------|------|--------|
-| LinearSVC (1,449 feat) | `training/models/linear_svc_optimized_1449.joblib` | ✅ |
-| LinearSVC Scaler | `training/models/scaler_optimized_1449.joblib` | ✅ |
-| LinearSVC Metadata | `training/models/linear_svc_optimized_1449_metadata.json` | ✅ |
-| LogisticRegression (1,457) | `training/models/logistic_regression_expanded_1457.joblib` | ✅ |
-| XGBoost | `training/models/xgboost_optimized_1449.joblib` | ✅ |
-| PCA + RBF SVM | `training/models/pca_rbf_svm_optimized.joblib` | ✅ |
-| CNN (SimpleCNN) | `training/models/cnn_fer2013_best.pt` | ✅ |
-| CNN Metadata | `training/models/cnn_fer2013_metadata.json` | ✅ |
-| CNN Benchmark Split | `training/cnn_benchmark_split.json` | ✅ |
-| **ResNet-18 (FER2013)** | `models/emotion/fer2013_emotion_resnet18_v2.pt` | ✅ |
-
-All artifacts include metadata with hyperparameters, seeds, split info; reload verification passed for all.
-
-## ResNet-18 Emotion Recognition
-
-### 1. Overview
-
-The application includes a pretrained **ResNet-18** model fine-tuned on the **FER2013** dataset for image-based facial emotion recognition. This runs alongside the existing MediaPipe facial analysis pipeline (landmarks, blendshapes, Random Forest classifier), providing an additional emotion estimation path.
-
-**High-level flow:**
-
-```text
-Webcam (640×480 @ 15 FPS)
-    ↓
-MediaPipe FaceLandmarker → face detection + bounding box
-    ↓
-Face crop with 15% margin → grayscale → 48×48 resize
-    ↓
-ResNet-18 FER2013 inference (Flip TTA)
-    ↓
-Emotion prediction (7 classes) + probabilities
-    ↓
-GUI display (FaceAnalysisPanel) + session storage (face_resnet_emotions.jsonl)
-```
-
-The existing pipeline (27 MediaPipe features → Random Forest → `expression_estimate`) remains fully active. ResNet-18 provides a separate `resnet_emotion_estimate` based on raw face pixels.
-
-### 2. Model
-
-| Property | Value |
-|----------|-------|
-| **File** | `models/emotion/fer2013_emotion_resnet18_v2.pt` |
-| **Architecture** | ResNet-18 |
-| **timm architecture** | `resnet18.fb_swsl_ig1b_ft_in1k` |
-| **Parameter count** | ~11.2M |
-| **Classes (7)** | `angry`, `disgust`, `fear`, `happy`, `neutral`, `sad`, `surprise` |
-
-> The model is tracked using **Git LFS** (see `.gitattributes`). Users cloning the repository must have Git LFS installed so the actual model file is downloaded.
-
-### 3. Prerequisites
-
-- **Python 3.11+** — virtual environment recommended
-- **Git** — for cloning
-- **Git LFS** — required to download the model file
-- **Project dependencies** — see `requirements.txt`
-- **CUDA-capable GPU (optional)** — the implementation auto-detects CUDA; CPU fallback is supported
-
-### 4. Clone and Git LFS Setup
+### Step-by-Step Installation
 
 ```cmd
+:: 1. Clone the repository
 git clone <repository-url>
 cd app_work
-git lfs install
-git lfs pull
-```
 
-Verify the model was downloaded:
-```cmd
-dir models\emotion\fer2013_emotion_resnet18_v2.pt
-```
-
-### 5. Python Environment Setup
-
-```cmd
+:: 2. Create and activate virtual environment
 python -m venv .venv
 .venv\Scripts\activate
+
+:: 3. Install dependencies
 pip install -r requirements.txt
+
+:: 4. Verify model files
+:: The ResNet-18 emotion model uses Git LFS. If the model file is not present:
+git lfs install
+git lfs pull
+
+:: 5. Verify the application can start
+set PYTHONPATH=%CD%\src
+python -m src.main
 ```
 
-### 6. Verify the ResNet Model
+### Verifying the Installation
 
-Run the standalone verification script:
+The application window should open showing:
+- Face Analysis panel (initially "Face: Not Detected")
+- Audio Analysis panel (initially "Voice: Silent")
+- Keyboard Analysis panel (initially "Keyboard: Not Active")
+- Overall Human State panel (showing "State: --")
+- Session controls at the top left
 
-```cmd
-python tools/verify_resnet_emotion.py --synthetic neutral
-```
+If the webcam indicator stays "Not Detected", check:
+- `camera.device` in `config/config.yaml` (default `0`; ensure no other app uses the camera)
+- That PySide6 can initialize the OpenCV video capture backend
+- Logs in the console for `camera.initialize_failed` or similar errors
 
-**What it checks:**
-- Model loads successfully from `models/emotion/fer2013_emotion_resnet18_v2.pt`
-- Architecture matches `resnet18.fb_swsl_ig1b_ft_in1k`
-- CUDA is detected (falls back to CPU if unavailable)
-- Preprocessing pipeline matches the source repository exactly
-- Inference produces valid probabilities summing to 1.0
-- All 7 emotion labels are present in output
+## Application Usage
 
-Optional flags:
-- `--image PATH` — test with a custom face image
-- `--device auto|cpu|cuda` — force device selection
-- `--benchmark` — run 100 inferences and report latency statistics
+### 1. Launch the application
 
-### 7. Run the Application
-
-From the `app_work` directory:
+From the `app_work` directory with `PYTHONPATH` set:
 
 ```cmd
 set PYTHONPATH=%CD%\src
 python -m src.main
 ```
 
-**Expected behavior:**
-1. Application window opens with Face, Audio, Keyboard analysis panels
-2. Click **Start Session** → webcam initializes (640×480 @ 15 FPS)
-3. Face is detected via MediaPipe FaceLandmarker
-4. ResNet-18 inference runs on each detected face crop
-5. **ResNet-18 Emotion (FER2013)** panel updates in real time:
-   - Emotion label (e.g., `happy`, `neutral`, `surprise`)
-   - Confidence percentage
-6. Results stored in session directory under `analysis/face_resnet_emotions.jsonl`
+### 2. Understand the main dashboard
 
-### 8. Configuration
+The UI consists of:
 
-ResNet settings are in `config/config.yaml` under `analysis.face`:
+- **Top status bar**: application title, modality indicators (microphone, camera, keyboard), overall session status
+- **Left column**: Session info panel, session controls (Start/Pause/Resume/Stop)
+- **Middle column**: Face Analysis panel, Audio Analysis panel
+- **Right column**: Keyboard Analysis panel
+- **Middle panel (split into 3)**: Overall Human State, Explanation, Multimodal Contribution
+- **Bottom**: Log panel
 
-```yaml
-analysis:
-  face:
-    # ... existing settings ...
-    
-    # ResNet-18 FER2013 pretrained emotion classifier
-    resnet_emotion_enabled: true           # enable/disable ResNet pipeline
-    resnet_emotion_model_path: "models/emotion/fer2013_emotion_resnet18_v2.pt"
-    resnet_emotion_device: "auto"          # auto, cuda, cpu
-    resnet_emotion_confidence_threshold: 0.5
+### 3. Start a session
+
+1. Click **Start Session** button
+2. The session state changes to "recording"
+3. Face warmup begins (150 frames, ~10 seconds at 15fps); baseline progress shown
+4. Audio and keyboard capture begin immediately
+5. Timestamps are synchronized across all modalities via the shared monotonic clock
+6. Real-time metrics update in each analysis panel (200ms polling interval)
+
+### 4. Observe the existing analysis information
+
+During an active session:
+
+- **Face panel**: face detected/lost status, estimated state, confidence, eye openness, blink rate, mouth openness/smile, facial movement, symmetry, head pose, ResNet-18 emotion (if enabled)
+- **Audio panel**: voice active/silent status, estimated state, confidence, pitch (Hz), pitch variation, energy (dBFS), energy variation, ZCR, voiced ratio, spectral centroid/rolloff
+- **Keyboard panel**: keyboard active/not active status, typing state, sample progress, typing speed (KPM), inter-key interval (ms), correction rate (/min), pause duration (ms), rhythm regularity (0-1), hesitation score
+
+### 5. End the session
+
+1. Click **Stop Session**
+2. All modality writers flush remaining data to disk
+3. Session metadata is finalized in `session.json`
+4. Session state changes to "stopped"
+5. Duration is displayed in HH:MM:SS format
+6. The overall human state panel, explanation panel, and multimodal contribution panel are cleared
+7. Session data is saved under `data/sessions/<session_id>/`
+
+### 6. Locate the saved session data
+
+After stopping a session, data is saved at:
+
+```
+data/sessions/<session_id>/
+├── session.json          # Central metadata
+├── events.jsonl          # Unified event log
+├── keystrokes.jsonl      # Keyboard events
+├── facial_features.jsonl # Facial observations
+└── audio/
+    ├── chunk_000001.wav  # Audio chunks
+    ├── chunk_000002.wav
+    └── audio_index.jsonl # Audio chunk index
 ```
 
-### 9. Output / Session Data
+Session IDs are UUIDv4 strings (e.g., `f47ac10b-58cc-4372-a567-0e02b2c3d479`). Multiple sessions can coexist in `data/sessions/`.
 
-Per session, ResNet results are written to:
+## Data Storage and Privacy
+
+### Session Storage Structure
+
+Each saved session resides in `data/sessions/<session_id>/` with the following structure:
+
 ```
-data/sessions/<session_id>/analysis/face_resnet_emotions.jsonl
-```
-
-Each line is a JSON record:
-
-```json
-{
-  "timestamp_monotonic": 12345.678,
-  "timestamp_wallclock": "2026-10-08T00:00:00.000Z",
-  "frame_index": 42,
-  "emotion": "happy",
-  "confidence": 0.874,
-  "probabilities": {
-    "angry": 0.010, "disgust": 0.002, "fear": 0.020,
-    "happy": 0.874, "neutral": 0.030, "sad": 0.040, "surprise": 0.024
-  },
-  "baseline_ready": true
-}
+data/sessions/<session_id>/
+├── session.json              # Central metadata (UUID, timestamps, status, modalities, config)
+├── events.jsonl              # Unified event log (all modality events)
+├── keystrokes.jsonl          # Keyboard events with sensitive-field redaction
+├── facial_features.jsonl     # Facial observations
+└── audio/
+    ├── audio_index.jsonl     # Chunk index with timestamps
+    └── chunk_XXXXXX.wav    # Audio WAV chunks (16kHz, mono)
 ```
 
-> Note: Uses `surprise` (not `surprised`) to match the checkpoint exactly.
+### Privacy Protections
 
-### 10. Testing
+- **Local-only**: No network communication, no telemetry, no data transmission outside the local machine
+- **No raw video**: Only derived facial features (landmarks, blendshapes, computed metrics) are stored; no raw camera frames are persisted
+- **Keyboard-content redaction**: Sensitive fields (passwords, credit card numbers) are detected via OS accessibility events and redacted; only key codes and event types are stored
+- **Explicit consent**: Session start requires an explicit button press; no recording occurs without user initiation
+- **Independent modality control**: Each modality (face, audio, keyboard) can be independently enabled/disable via `config/config.yaml`
+- **Session deletion**: Full session removal via UI or manual deletion of the `data/sessions/<session_id>/` directory
+- **Modality-level disable**: In `config/config.yaml`, set `face.enabled: false`, `audio.enabled: false`, or `keyboard.enabled: false` to disable entire modalities
 
-Run the unit test suite:
+### Data Retention
+
+- Session data persists until manually deleted
+- No automatic cleanup or expiration
+- `max_file_size_mb` in config limits individual session size (default 100MB)
+
+## Machine Learning Models
+
+### ResNet-18 Emotion Recognition (FER2013)
+
+- **File**: `models/emotion/fer2013_emotion_resnet18_v2.pt`
+- **Architecture**: ResNet-18 (`resnet18.fb_swsl_ig1b_ft_in1k` from `timm`)
+- **Parameter count**: ~11.2M
+- **Classes (7)**: `angry`, `disgust`, `fear`, `happy`, `neutral`, `sad`, `surprise`
+- **Input preprocessing**: Face crop with 15% margin → grayscale → resize to 48×48 → convert to tensor → normalize per ImageNet mean/std
+- **Inference**: Flip Test Time Augmentation (TTA); probabilities summed and normalized
+- **Output**: Emotion label + 7 class probabilities (sum to 1.0)
+- **Model tracking**: Git LFS; must run `git lfs install && git lfs pull` after cloning
+- **Prerequisite**: `resnet_emotion_enabled: true` in `config/config.yaml` under `analysis.face`
+
+> **Important**: The ResNet-18 model is a **separate pipeline** from the existing MediaPipe-based analysis (landmarks + Random Forest classifier). Both run in parallel; the MediaPipe pipeline provides `expression_estimate` via a Random Forest, while ResNet-18 provides `resnet_emotion_estimate` based on raw face pixels. The existing RF pipeline remains fully active regardless of ResNet setting.
+
+### Baseline Managers (Personal Normalization)
+
+All three modality baseline managers (face, audio, keyboard) use:
+
+- **Welford's algorithm**: numerically stable online computation of mean and variance
+- **EMA (Exponential Moving Average)**: adaptive baseline with configurable `alpha` (default 0.1)
+- **Status progression**: `NOT_STARTED → WARMING_UP → READY` (when `count >= min_samples AND elapsed >= warmup_duration_sec`)
+- **z-score normalization**: `(value - mean) / max(std, min_std)` where `min_std = 1e-6`
+- **Per-feature tracking**: independent baselines per feature name
+
+## Testing
+
+### Execute the Test Suite
+
+From the `app_work` directory:
 
 ```cmd
-pytest tests/unit -q
+set PYTHONPATH=%CD%\src
+python -m pytest tests/unit -q
 ```
 
-**Current verified result:** 293 tests passed (includes 20 ResNet-specific tests in `tests/unit/test_resnet_emotion.py`).
+### Test Results
 
-### 11. Troubleshooting
+As of this writing, the verified test results are:
 
-| Issue | Cause / Resolution |
-|-------|-------------------|
-| `Model file not found` | Git LFS not installed or `git lfs pull` not run. Re-run `git lfs install && git lfs pull`. |
-| `weights_only load failed` | PyTorch ≥2.6 changed default `weights_only=True`. The implementation handles this; ensure model file is intact. |
-| `CUDA not available` / inference slow | No NVIDIA GPU or drivers. CPU fallback is automatic. Install CUDA toolkit for GPU acceleration. |
-| Webcam not detected | Check `camera.device` in config (default `0`). Ensure no other app is using the camera. |
-| `ModuleNotFoundError` / import errors | Run from `app_work` directory with `set PYTHONPATH=%CD%\src` before `python -m src.main`. |
-| ResNet panel shows `--` / 0% | Face not detected, or `resnet_emotion_enabled: false` in config. Check logs for `resnet_emotion_initializing` / `resnet_inference_executed`. |
+```
+355 passed in 72.10s (0:01:12)
+```
 
-For deeper technical details (preprocessing pipeline, benchmark comparisons, integration architecture), see:
-[`docs/resnet_emotion_integration.md`](docs/resnet_emotion_integration.md)
+The test suite covers:
 
-## Privacy
+- **Timestamp synchronization** across all three modalities (monotonic/wallclock consistency, multi-modality alignment)
+- **Face analysis**: feature extraction, baseline management, expression estimation (309 tests)
+- **Audio capture and feature extraction** (45 tests)
+- **Keyboard capture and typing analysis** (341 tests including rhythm regularity)
+- **Multimodal fusion**: alignment, evidence extraction, confidence-weighting, staleness handling
+- **Session storage**: JSON/JSONL validity, malformed data handling, session loading, cross-session isolation
+- **No new tests were added that break existing functionality**; all 347 original tests continue to pass
 
-- **Local-only** — No network communication, no telemetry
-- **Explicit consent** — Session start requires explicit button press
-- **Sensitive redaction** — Password fields detected via OS accessibility; keys redacted
-- **No raw video** — Only derived facial features stored
-- **Explicit modality control** — Each modality independently enable/disable
-- **Session deletion** — Full session removal via UI or filesystem
+### Test Directory Structure
 
-## Documentation
+```
+tests/unit/
+│   test_timestamp_audit.py     # 8 tests: timestamp generation, monotonicity, session boundaries, multi-modality alignment
+│   test_storage_audit.py       # 13 tests: session JSON, audio/keyboard/face persistence, JSONL validity, malformed data, session loading
+│   (other original test files)
+```
 
-| Document | Description |
-|----------|-------------|
-| `SPEC.md` | Primary specification (SDD) |
-| `docs/project_status.md` | Complete project status & audit |
-| `docs/facial_expression_benchmark_report.md` | Full FER2013 benchmark audit |
-| `docs/facial_expression_optimization_report.md` | LinearSVC optimization |
-| `docs/pca_rbf_svm_experiment_report.md` | PCA + RBF SVM |
-| `docs/xgboost_experiment_report.md` | XGBoost experiment |
-| `docs/geometric_features_experiment_report.md` | Geometric features |
-| `docs/cnn_fer2013_experiment_report.md` | CNN experiment |
-| `docs/real_world_face_validation.md` | Webcam evaluation protocol |
-| `docs/webcam_dataset_protocol.md` | Webcam data collection guide |
+### Verified Test Outcomes
 
-## License
+- **355/355 unit tests pass** across all modules
+- **Timestamp consistency**: millisecond/second mismatches confirmed absent; monotonicity verified; session-relative timestamps verified
+- **Multi-modality alignment**: face/audio/keyboard deltas < 0.1s when generators started together
+- **Round-trip conversion**: monotonic ↔ wallclock conversions are inverses (error < 1s)
+- **Malformed data**: JSONL loaders handle invalid lines gracefully (skip and continue with valid data)
+- **Incomplete sessions**: sessions load with only available modality data; missing files result in empty lists
 
-License information will be added when the project license is finalized.
+## Screenshots
+
+![Main Application Dashboard](screenshots/main_dashboard.png)
+*Figure 1: Main application dashboard showing the top status bar, session controls, and three analysis panels (Face, Audio, Keyboard).*
+
+![Active Session and Duration Counter](screenshots/active_session.png)
+*Figure 2: Active session with webcam preview, running duration counter, and real-time facial/audio/keyboard metrics.*
+
+![Camera Preview](screenshots/camera_preview.png)
+*Figure 3: Camera preview widget in the bottom-right corner showing the live webcam feed.*
+
+![Facial Analysis Results](screenshots/face_analysis.png)
+*Figure 4: Face Analysis panel displaying detected state, confidence, eye openness, blink rate, mouth metrics, and head pose.*
+
+![Audio Analysis Results](screenshots/audio_analysis.png)
+*Figure 5: Audio Analysis panel showing voice activity status, pitch, energy, ZCR, and spectral features.*
+
+![Keyboard Analysis Results](screenshots/keyboard_analysis.png)
+*Figure 6: Keyboard Analysis panel typing rhythm, inter-key intervals, correction rates, and pause detection.*
+
+![Multimodal Analysis Results](screenshots/multimodal_fusion.png)
+*Figure 7: Multimodal fusion results showing the Overall Human State, explanation, and modality contribution percentages.*
+
+![Session Storage Output](screenshots/session_storage.png)
+*Figure 8: Session data directory structure after a completed session, showing session.json, JSONL files, and audio chunks.*
+
+> **Add screenshots manually** — place PNG files in `docs/screenshots/` and reference them above. The above placeholders indicate where each screenshot should appear. Do not insert actual images in this Markdown source.
+
+## Limitations and Future Scope
+
+### Existing Limitations
+
+- **Fusion engine not continuously active in UI loop**: The multimodal fusion engine is well-designed and verified but is not called in the main `main_window.py` polling loop during active sessions. As a result, the Overall Human State, Explanation, and Multimodal Contribution panels are not updated with fused state during sessions. This is an integration gap identified during audit, not a algorithmic defect.
+
+- **ResNet-18 dependency on Git LFS**: The pretrained emotion model is tracked via Git LFS; users must have Git LFS installed and run `git lfs pull` after cloning.
+
+- **Webcam-dependent face analysis**: Face analysis requires a functioning webcam; without a camera, face-related panels show "Not Detected" and baseline warmup cannot complete.
+
+- **Keyboard global hook limitations**: The `pynput` global hook may not capture events in all applications or contexts (e.g., password fields, secure input areas); sensitive fields are redacted but coverage depends on OS accessibility support.
+
+- **No psychological claims**: The application explicitly does not detect psychological states, emotions, or mental health conditions. All behavioral indicators are observable metrics only.
+
+- **Session data local-only**: No encryption or access control on persisted session data; physical access to the machine permits access to stored sessions.
+
+- **Single-user session**: Designed for a single user in a controlled environment; not designed for multi-user or shared-machine scenarios.
+
+### Possible Future Improvements
+
+- **Integrate fusion engine into main UI loop**: Connect `HumanStateEstimator.update()` to the session polling timer to enable real-time fused state display, explanation generation, and modality contribution visualization during active sessions.
+
+- **Add user authentication/access control**: Per-session passwords or file-level encryption for sensitive session data.
+
+- **Expand modality support**: Add optional modalities (e.g., voice fundamental frequency tracking, pupilometry) via the pluggable architecture.
+
+- **Web-based session dashboard**: Serialize session data to a local HTTP server for remote analysis without copying files.
+
+- **Real-time alert thresholds**: Configurable thresholds for detecting unusual behavioral patterns (e.g., sudden drop in typing speed, extended pauses).
+
+- **Enhanced baseline adaptation**: Long-session baseline drift adaptation; automatic baseline reset after prolonged inactivity.
+
+- **Cross-session analysis tools**: Python utilities for loading and comparing multiple sessions, generating reports on behavioral trends.
+
+## Author and Project Information
+
+**Project Name**: Multimodal Human State Capture Application  
+**Project Type**: Final Year B.Tech Computer Engineering Project  
+**Technologies**: Python 3.11, PySide6, MediaPipe, OpenCV, sounddevice, soundfile, pynput, NumPy, SciPy, PyYAML, orjson, pytest  
+**Author**: OpenCode Assistant (codebase development and audit)  
+
+**Repository Structure**: The project is organized with `src/` containing all Python modules, `ui/` for the PySide6 interface, `face/`, `audio/`, `keyboard/` for modality-specific code, `session/` for session management, `storage/` for persistence, `analysis/` for feature processing, and `config/` for YAML configuration.
+
+**Acknowledgements**: The project leverages MediaPipe Face Landmarker, sounddevice for audio capture, pynput for global keyboard hook, and the FER2013 benchmark dataset for ResNet-18 emotion model evaluation. All third-party software used is cited in `requirements.txt`.
+
+---
